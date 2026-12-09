@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Chief of Staff</title>
+<style>
+  body { font: 18px -apple-system, Roboto, Arial, sans-serif; margin: 0; padding: 40px 20px; text-align: center; color: #1f2933; }
+  h1 { font-size: 24px; color: #0f766e; margin: 0 0 12px 0; }
+  h1.bad { color: #b91c1c; }
+  a { color: #2563eb; }
+  .muted { color: #6b7785; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1 id="title">Working&hellip;</h1>
+<p id="text"></p>
+<p id="extra"></p>
+<p class="muted">You can close this page.</p>
+<script>
+// Chief of Staff "Done" page (ENH-008). Static: holds no secret and no data.
+// It passes the signed link on to your Apps Script web app WITHOUT your Google sign-in
+// (credentials: 'omit'), which avoids Google's "unable to open the file" error when the
+// browser is signed in to several Google accounts. The script checks the signature.
+(function () {
+  var q = new URLSearchParams(location.search);
+  var app = q.get('a') || '';
+  var title = document.getElementById('title');
+  var text = document.getElementById('text');
+  var extra = document.getElementById('extra');
+  function show(t, body, bad) {
+    title.textContent = t;
+    text.textContent = body;
+    if (bad) title.className = 'bad';
+  }
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(app) || !q.get('n') || !q.get('s')) {
+    show('Link not valid', 'This link is not from your digest. Nothing was changed.', true);
+    return;
+  }
+  var p = new URLSearchParams({n: q.get('n'), s: q.get('s'), format: 'json'});
+  if (q.get('undo')) p.set('undo', '1');
+  fetch(app + '?' + p.toString(), {credentials: 'omit', redirect: 'follow'})
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      show(d.title || 'Done', d.text || '', !d.ok);
+      if (d.ok && d.undo) {
+        var u = new URLSearchParams({a: app, n: q.get('n'), s: d.undo, undo: '1'});
+        var link = document.createElement('a');
+        link.href = location.pathname + '?' + u.toString();
+        link.textContent = 'Undo';
+        extra.appendChild(link);
+      }
+    })
+    .catch(function () {
+      show('Could not reach your Done app', 'Nothing was changed. Try again, or reply "done ' +
+           q.get('n').split(',').join(', ') + '" to the digest.', true);
+    });
+})();
+</script>
+</body>
+</html>
