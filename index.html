@@ -11,15 +11,23 @@
   h1.bad { color: #b91c1c; }
   a { color: #2563eb; }
   .muted { color: #6b7785; font-size: 14px; }
+  #pick { max-width: 520px; margin: 0 auto; text-align: left; }
+  #pick label { display: flex; gap: 12px; align-items: flex-start; padding: 12px 4px; border-bottom: 1px solid #e4e7eb; font-size: 16px; line-height: 1.4; cursor: pointer; }
+  #pick input { width: 22px; height: 22px; flex: none; margin-top: 1px; accent-color: #0f766e; }
+  #pick b { color: #0f766e; }
+  button { font: 600 17px -apple-system, Roboto, Arial, sans-serif; padding: 12px 22px; margin: 18px 6px 0 6px; border-radius: 22px; border: 1px solid #0f766e; background: #fff; color: #0f766e; }
+  button.main { background: #0f766e; color: #fff; }
+  button:disabled { opacity: .45; }
 </style>
 </head>
 <body>
 <h1 id="title">Working&hellip;</h1>
 <p id="text"></p>
+<div id="pick"></div>
 <p id="extra"></p>
-<p class="muted">You can close this page.</p>
+<p class="muted" id="close">You can close this page.</p>
 <script>
-// Chief of Staff "Done" page (ENH-008). Static: holds no secret and no data.
+// Chief of Staff "Done" page (ENH-008, ENH-012). Static: holds no secret and no data.
 // It passes the signed link on to your Apps Script web app WITHOUT your Google sign-in
 // (credentials: 'omit'), which avoids Google's "unable to open the file" error when the
 // browser is signed in to several Google accounts. The script checks the signature.
@@ -32,9 +40,11 @@
   function show(t, body, bad) {
     title.textContent = t;
     text.textContent = body;
-    if (bad) title.className = 'bad';
+    title.className = bad ? 'bad' : '';
   }
-  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(app) || !q.get('n') || !q.get('s')) {
+  var appOk = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(app);
+  if (appOk && q.get('pick')) { pickSeveral(); return; }
+  if (!appOk || !q.get('n') || !q.get('s')) {
     show('Link not valid', 'This link is not from your digest. Nothing was changed.', true);
     return;
   }
@@ -56,6 +66,108 @@
       show('Could not reach your Done app', 'Nothing was changed. Try again, or reply "done ' +
            q.get('n').split(',').join(', ') + '" to the digest.', true);
     });
+
+  // "Pick several" (ENH-012): pick=3.SIG,5.SIG holds one signed Done per item; the item labels
+  // are in the #fragment, which is never sent to this page's server. Each ticked item is sent to
+  // the web app as its own tap, exactly like tapping its Done button.
+  function pickSeveral() {
+    var raw = q.get('pick');
+    if (!/^\d+\.[0-9a-f]{32}(,\d+\.[0-9a-f]{32})*$/.test(raw)) {
+      show('Link not valid', 'This link is not from your digest. Nothing was changed.', true);
+      return;
+    }
+    var labels = new URLSearchParams(location.hash.slice(1));
+    var items = raw.split(',').map(function (x) { var p = x.split('.'); return {n: p[0], s: p[1]}; });
+    var box = document.getElementById('pick');
+    document.getElementById('close').style.display = 'none';
+    show('Pick the ones you finished', 'Tick each item, then tap Mark selected done.');
+    items.forEach(function (it) {
+      var label = document.createElement('label');
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = it.n;
+      var num = document.createElement('b');
+      num.textContent = it.n + '.';
+      var t = document.createElement('span');
+      t.textContent = labels.get(it.n) || ('Item ' + it.n);
+      var words = document.createElement('span');
+      words.appendChild(num);
+      words.appendChild(document.createTextNode(' '));
+      words.appendChild(t);
+      label.appendChild(cb);
+      label.appendChild(words);
+      box.appendChild(label);
+      it.cb = cb;
+    });
+    var bar = document.createElement('div');
+    bar.style.textAlign = 'center';
+    var go = document.createElement('button');
+    go.className = 'main';
+    var all = document.createElement('button');
+    all.textContent = 'Tick all';
+    bar.appendChild(all);
+    bar.appendChild(go);
+    box.appendChild(bar);
+    function chosen() { return items.filter(function (it) { return it.cb.checked; }); }
+    function refresh() {
+      var k = chosen().length;
+      go.textContent = k ? 'Mark ' + k + ' selected done ✓' : 'Mark selected done ✓';
+      go.disabled = !k;
+    }
+    items.forEach(function (it) { it.cb.addEventListener('change', refresh); });
+    all.addEventListener('click', function () {
+      items.forEach(function (it) { it.cb.checked = true; });
+      refresh();
+    });
+    refresh();
+    go.addEventListener('click', function () {
+      var picked = chosen();
+      box.innerHTML = '';
+      show('Working…', '');
+      send(picked, false, function (okNums, failNums, undo) {
+        var body = '';
+        if (okNums.length) body += 'Item' + (okNums.length > 1 ? 's ' : ' ') + okNums.join(', ') + ' will be off your next digest.';
+        if (failNums.length) body += (body ? ' ' : '') + 'Could not mark ' + failNums.join(', ') +
+            '. Try again, or reply "done ' + failNums.join(', ') + '" to the digest.';
+        show(okNums.length ? 'Marked done ✓' : 'Nothing was changed', body, failNums.length > 0);
+        document.getElementById('close').style.display = '';
+        if (undo.length) {
+          var u = document.createElement('a');
+          u.href = '#';
+          u.textContent = 'Undo';
+          u.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            extra.innerHTML = '';
+            show('Working…', '');
+            send(undo, true, function (back, failed) {
+              show(back.length ? 'Undone' : 'Could not undo',
+                   back.length ? 'Item' + (back.length > 1 ? 's ' : ' ') + back.join(', ') + ' will stay on your list.' :
+                   'Nothing was changed.', failed.length > 0);
+            });
+          });
+          extra.appendChild(u);
+        }
+      });
+    });
+  }
+
+  // Send one tap per item, one after another (the web app locks per tap).
+  function send(list, undo, done) {
+    var ok = [], bad = [], undos = [];
+    (function next(i) {
+      if (i >= list.length) { done(ok, bad, undos); return; }
+      var it = list[i];
+      var p = new URLSearchParams({n: it.n, s: it.s, format: 'json'});
+      if (undo) p.set('undo', '1');
+      fetch(app + '?' + p.toString(), {credentials: 'omit', redirect: 'follow'})
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d.ok) { ok.push(it.n); if (d.undo) undos.push({n: it.n, s: d.undo}); } else { bad.push(it.n); }
+        })
+        .catch(function () { bad.push(it.n); })
+        .then(function () { next(i + 1); });
+    })(0);
+  }
 })();
 </script>
 </body>
