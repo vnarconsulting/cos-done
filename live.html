@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>CoS live list</title>
+<style>
+  body { font: 16px/1.45 -apple-system, Roboto, Arial, sans-serif; margin: 0; background: #f3f4f6; color: #1f2933; }
+  main { max-width: 640px; margin: 0 auto; padding: 20px 14px 40px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  h1 { font-size: 22px; margin: 0; }
+  h2 { font-size: 16px; margin: 0; padding: 14px 16px 6px; }
+  h3 { font-size: 13px; margin: 8px 16px 0; padding: 3px 8px; background: #f3f4f6; border-radius: 4px; color: #52606d; overflow-wrap: anywhere; }
+  section { background: #fff; border: 1px solid #e4e7eb; border-radius: 8px; margin-top: 14px; padding-bottom: 6px; }
+  .row { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; padding: 11px 16px; border-bottom: 1px solid #e4e7eb; }
+  .row:last-child { border-bottom: 0; }
+  .row > div { min-width: 0; overflow-wrap: anywhere; }
+  .closed .words { color: #52606d; text-decoration: line-through; }
+  .muted { color: #52606d; font-size: 13px; }
+  p.muted { margin: 6px 0 0; }
+  .empty { padding: 6px 16px 10px; }
+  #error { margin-top: 14px; padding: 10px 14px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; color: #991b1b; }
+  [hidden] { display: none; }
+  button { font: 600 14px -apple-system, Roboto, Arial, sans-serif; min-height: 40px; padding: 0 14px; border-radius: 20px; border: 1px solid #0f766e; background: #fff; color: #0f766e; white-space: nowrap; flex: none; cursor: pointer; }
+  button:disabled { opacity: .5; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Live list</h1><button id="refresh">Refresh</button></header>
+  <p class="muted" id="status" aria-live="polite">Loading&hellip;</p>
+  <div id="error" role="alert" hidden></div>
+  <div id="lists"></div>
+  <p class="muted" id="foot" hidden>Done taps show here right away. New items, email replies, removed labels and
+    tasks ticked in Google Tasks show after the next digest (5 AM and 8 PM). This link is private: anyone who has
+    it can see this list and mark items done.</p>
+</main>
+<script>
+// Chief of Staff live list (ENH-014). Static: holds no secret and no data. The link's #fragment has
+// the address of your Apps Script web app and the private key to read the list; browsers never send
+// that part to this page's server. It is remembered on this device, so a home screen icon or
+// bookmark that lost it still works. Calls go out without your Google sign-in, like index.html.
+(function () {
+  var REFRESH_MS = 60000;
+  var el = function (id) { return document.getElementById(id); };
+  var link = new URLSearchParams(location.hash.slice(1));
+  var app = link.get('a'), key = link.get('k');
+  try {
+    if (app && key) localStorage.setItem('cos-live', JSON.stringify({a: app, k: key}));
+    else { var kept = JSON.parse(localStorage.getItem('cos-live') || '{}'); app = kept.a; key = kept.k; }
+  } catch (e) { /* storage is off: the link itself still works */ }
+
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(app || '') || !/^[0-9a-f]{32}$/.test(key || '')) {
+    el('status').textContent = '';
+    el('refresh').hidden = true;
+    fail('Open this page with the "Live list" link in your latest digest email.');
+    return;
+  }
+
+  var busy = false;
+
+  function call(params) {
+    return fetch(app + '?' + new URLSearchParams(params), {credentials: 'omit', redirect: 'follow', cache: 'no-store'})
+      .then(function (r) { return r.json(); });
+  }
+  function fail(text) { el('error').textContent = text; el('error').hidden = !text; }
+  function make(tag, cls, text) {
+    var x = document.createElement(tag);
+    if (cls) x.className = cls;
+    if (text) x.textContent = text;
+    return x;
+  }
+  function setBusy(on) {
+    busy = on;
+    document.querySelectorAll('button').forEach(function (b) { b.disabled = on; });
+  }
+  function when(iso) {
+    return new Date(iso).toLocaleString([], {weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
+  }
+
+  function load() {
+    return call({action: 'view', t: key}).then(function (d) {
+      if (!d.ok) {
+        fail('This link no longer works. Use the "Live list" link in your latest digest email.');
+        el('status').textContent = '';
+        return;
+      }
+      fail('');
+      if (!d.ready) {
+        el('status').textContent = 'Nothing here yet. The list fills in when the next digest is sent.';
+        return;
+      }
+      draw(d);
+    });
+  }
+  function refresh() {
+    if (busy) return;
+    setBusy(true);
+    load().catch(function () {
+      fail('Could not load the latest list. Check your connection, then tap Refresh.');
+    }).then(function () { setBusy(false); });
+  }
+  function tap(item, undo) {
+    if (busy) return;
+    setBusy(true);
+    var params = {n: item.n, s: undo ? item.undo : item.done, format: 'json'};
+    if (undo) params.undo = '1';
+    var saved = false;
+    call(params).then(function (d) {
+      if (!d.ok) throw new Error('refused');
+      saved = true;
+      return load();
+    }).catch(function () {
+      fail(saved ? 'Saved, but the list could not be reloaded. Tap Refresh.'
+                 : 'Could not confirm the change to item ' + item.n + '. Tap Refresh to check it.');
+    }).then(function () { setBusy(false); });
+  }
+
+  var HOW = {link: 'You tapped Done', reply: 'You replied done', replied: 'You answered the sender',
+             'label removed': 'You removed the label', 'done in Google Tasks': 'Done in Google Tasks'};
+
+  function row(i) {
+    var r = make('div', i.open ? 'row' : 'row closed');
+    var body = make('div');
+    var words = make('span', 'words');
+    words.appendChild(make('b', '', i.n + '. ' + i.tag + ' \u00b7 '));
+    words.appendChild(document.createTextNode(i.text));
+    body.appendChild(words);
+    body.appendChild(make('div', 'muted', i.open
+      ? 'since ' + new Date(i.since).toLocaleDateString([], {month: 'short', day: 'numeric'})
+      : (HOW[i.by] || 'Closed') + ' \u00b7 ' + when(i.at)));
+    r.appendChild(body);
+    if (i.done || i.undo) {
+      var b = make('button', '', i.open ? 'Done \u2713' : 'Undo');
+      b.setAttribute('aria-label', (i.open ? 'Mark done: item ' : 'Undo: item ') + i.n);
+      b.addEventListener('click', function () { tap(i, !i.open); });
+      r.appendChild(b);
+    }
+    return r;
+  }
+  function card(title, items, empty, grouped) {
+    var s = make('section');
+    s.appendChild(make('h2', '', title + ' (' + items.length + ')'));
+    if (!items.length) s.appendChild(make('div', 'muted empty', empty));
+    var group = '';
+    items.forEach(function (i) {
+      if (grouped && i.group && i.group !== group) { group = i.group; s.appendChild(make('h3', '', group)); }
+      s.appendChild(row(i));
+    });
+    return s;
+  }
+  function draw(d) {
+    var left = d.items.filter(function (i) { return i.open; });
+    // keep each account together, also when Undo puts an item back
+    var groups = left.map(function (i) { return i.group; });
+    left.sort(function (a, b) { return groups.indexOf(a.group) - groups.indexOf(b.group); });
+    var done = d.items.filter(function (i) { return !i.open; })
+      .sort(function (a, b) { return new Date(b.at) - new Date(a.at); });
+    var lists = el('lists');
+    lists.textContent = '';
+    lists.appendChild(card('Still to do', left, 'Nothing waiting on you.', true));
+    lists.appendChild(card('Done in the last 7 days', done, 'Nothing marked done yet.', false));
+    el('status').textContent = 'Checked ' + new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) +
+      ' \u00b7 last digest ' + when(d.updated);
+    el('foot').hidden = false;
+  }
+
+  el('refresh').addEventListener('click', refresh);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
+  setInterval(function () { if (!document.hidden) refresh(); }, REFRESH_MS);
+  refresh();
+})();
+</script>
+</body>
+</html>
