@@ -25,6 +25,14 @@
   [hidden] { display: none; }
   button { font: 600 14px -apple-system, Roboto, Arial, sans-serif; min-height: 40px; padding: 0 14px; border-radius: 20px; border: 1px solid #0f766e; background: #fff; color: #0f766e; white-space: nowrap; flex: none; cursor: pointer; }
   button:disabled { opacity: .5; }
+  button.main { background: #0f766e; color: #fff; }
+  .title { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px 0 0; }
+  .row label { display: flex; gap: 12px; align-items: flex-start; min-width: 0; flex: 1; cursor: pointer; }
+  .row label > div { min-width: 0; overflow-wrap: anywhere; }
+  input[type=checkbox] { width: 24px; height: 24px; flex: none; margin: 1px 0 0; accent-color: #0f766e; }
+  #bar { position: sticky; bottom: 0; display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; padding: 12px 14px;
+         background: #fff; border: 1px solid #e4e7eb; border-radius: 8px; box-shadow: 0 -2px 10px rgba(0, 0, 0, .12); }
+  #bar[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -33,6 +41,7 @@
   <p class="muted" id="status" aria-live="polite">Loading&hellip;</p>
   <div id="error" role="alert" hidden></div>
   <div id="lists"></div>
+  <div id="bar" hidden><button id="clear">Clear</button><button id="mark" class="main"></button></div>
   <p class="muted" id="foot" hidden>Done taps show here right away. New items, email replies, removed labels and
     tasks ticked in Google Tasks show after the next digest (5 AM and 8 PM). This link is private: anyone who has
     it can see this list and mark items done.</p>
@@ -60,6 +69,8 @@
   }
 
   var busy = false;
+  var picked = {};   // ticked item numbers; kept while the list reloads
+  var open = [];     // items still to do, as last shown
 
   function call(params) {
     return fetch(app + '?' + new URLSearchParams(params), {credentials: 'omit', redirect: 'follow', cache: 'no-store'})
@@ -74,7 +85,7 @@
   }
   function setBusy(on) {
     busy = on;
-    document.querySelectorAll('button').forEach(function (b) { b.disabled = on; });
+    document.querySelectorAll('button, input').forEach(function (b) { b.disabled = on; });
   }
   function when(iso) {
     return new Date(iso).toLocaleString([], {weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
@@ -118,6 +129,42 @@
     }).then(function () { setBusy(false); });
   }
 
+  function chosen() { return open.filter(function (i) { return picked[i.n]; }); }
+  function pick(n, on) { if (on) picked[n] = true; else delete picked[n]; }
+  function showBar() {
+    var k = chosen().length;
+    el('bar').hidden = !k;
+    el('mark').textContent = 'Mark ' + k + ' done \u2713';
+    var all = el('all');
+    if (all) all.textContent = k === open.length ? 'Select none' : 'Select all';
+  }
+  function pickAll(on) {
+    open.forEach(function (i) { pick(i.n, on); });
+    document.querySelectorAll('input[type=checkbox]').forEach(function (c) { c.checked = on; });
+    showBar();
+  }
+  // One tap per ticked item, one after another (the web app handles one at a time).
+  function markPicked() {
+    var items = chosen();
+    if (busy || !items.length) return;
+    setBusy(true);
+    var failed = [];
+    items.reduce(function (before, i, at) {
+      return before.then(function () {
+        el('mark').textContent = 'Marking ' + (at + 1) + ' of ' + items.length + '\u2026';
+        return call({n: i.n, s: i.done, format: 'json'});
+      }).then(function (d) {
+        if (!d.ok) throw new Error('refused');
+        pick(i.n, false);
+      }).catch(function () { failed.push(i.n); });
+    }, Promise.resolve()).then(load).then(function () {
+      if (failed.length) fail('Could not confirm item' + (failed.length > 1 ? 's ' : ' ') + failed.join(', ') +
+                              '. Any still ticked are not done yet: tap Mark done again.');
+    }).catch(function () {
+      fail('The list could not be reloaded. Check your connection, then tap Refresh.');
+    }).then(function () { setBusy(false); showBar(); });
+  }
+
   var HOW = {link: 'You tapped Done', reply: 'You replied done', replied: 'You answered the sender',
              'label removed': 'You removed the label', 'done in Google Tasks': 'Done in Google Tasks'};
 
@@ -131,7 +178,19 @@
     body.appendChild(make('div', 'muted', i.open
       ? 'since ' + new Date(i.since).toLocaleDateString([], {month: 'short', day: 'numeric'})
       : (HOW[i.by] || 'Closed') + ' \u00b7 ' + when(i.at)));
-    r.appendChild(body);
+    if (i.done) {
+      var label = make('label');
+      var box = make('input');
+      box.type = 'checkbox';
+      box.checked = !!picked[i.n];
+      box.disabled = busy;
+      box.addEventListener('change', function () { pick(i.n, box.checked); showBar(); });
+      label.appendChild(box);
+      label.appendChild(body);
+      r.appendChild(label);
+    } else {
+      r.appendChild(body);
+    }
     if (i.done || i.undo) {
       var b = make('button', '', i.open ? 'Done \u2713' : 'Undo');
       b.setAttribute('aria-label', (i.open ? 'Mark done: item ' : 'Undo: item ') + i.n);
@@ -142,7 +201,15 @@
   }
   function card(title, items, empty, grouped) {
     var s = make('section');
-    s.appendChild(make('h2', '', title + ' (' + items.length + ')'));
+    var head = make('div', 'title');
+    head.appendChild(make('h2', '', title + ' (' + items.length + ')'));
+    if (grouped && items.length > 1) {
+      var all = make('button');
+      all.id = 'all';
+      all.addEventListener('click', function () { pickAll(chosen().length < open.length); });
+      head.appendChild(all);
+    }
+    s.appendChild(head);
     if (!items.length) s.appendChild(make('div', 'muted empty', empty));
     var group = '';
     items.forEach(function (i) {
@@ -158,6 +225,10 @@
     left.sort(function (a, b) { return groups.indexOf(a.group) - groups.indexOf(b.group); });
     var done = d.items.filter(function (i) { return !i.open; })
       .sort(function (a, b) { return new Date(b.at) - new Date(a.at); });
+    open = left;
+    Object.keys(picked).forEach(function (n) {   // closed meanwhile, e.g. from the email
+      if (!left.some(function (i) { return String(i.n) === n; })) pick(n, false);
+    });
     var lists = el('lists');
     lists.textContent = '';
     lists.appendChild(card('Still to do', left, 'Nothing waiting on you.', true));
@@ -165,9 +236,12 @@
     el('status').textContent = 'Checked ' + new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) +
       ' \u00b7 last digest ' + when(d.updated);
     el('foot').hidden = false;
+    showBar();
   }
 
   el('refresh').addEventListener('click', refresh);
+  el('mark').addEventListener('click', markPicked);
+  el('clear').addEventListener('click', function () { pickAll(false); });
   document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
   setInterval(function () { if (!document.hidden) refresh(); }, REFRESH_MS);
   refresh();
